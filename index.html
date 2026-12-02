@@ -73,6 +73,8 @@ details summary{cursor:pointer;font-weight:700;min-height:40px;display:flex;alig
 .srow.drag{position:relative;z-index:2;background:var(--panel);box-shadow:0 8px 20px rgba(0,0,0,.3);border-color:var(--acc)}
 .grip{display:grid;place-items:center;width:36px;height:44px;font-size:22px;color:var(--mute);cursor:grab;touch-action:none;user-select:none}
 .mv{display:flex;gap:4px}.mv .btn{min-width:40px;padding:4px 8px}
+.srow.out{opacity:.75;border-style:dashed}
+.dl{font-size:12px;font-weight:700;margin-left:6px;white-space:nowrap}.dl.up{color:#1e9e5a}.dl.dn{color:var(--warn)}
 .linkb{font:inherit;font-size:14px;background:none;border:0;padding:6px 0;color:var(--acc);text-decoration:underline;cursor:pointer}
 .xbtn{font:inherit;width:36px;height:36px;border-radius:6px;border:1px solid var(--line);background:transparent;color:var(--mute);cursor:pointer}
 @media(max-width:520px){.srow{grid-template-columns:28px 1.2em 40px minmax(0,1fr) auto auto;gap:6px;padding:4px 6px}.srow .av{width:40px;height:40px}.grip{width:28px}.srow .rk{font-size:17px}.srow .nm{font-size:14px}.srow .meta{display:none}.mv .btn{min-width:36px;min-height:36px;padding:0}}
@@ -182,17 +184,17 @@ function* tour(items, topN, st) {
   }
 }
 // 回答履歴から状態を再現。同じ顔ぶれの質問は前の回答を使う
-function replay(r) {
+function replay(r, log) {
   const st = {rank:[], exhausted:false};
   const g = tour(r.items, r.topN, st), memo = new Map();
   let i = 0, step = g.next(), asked = 0;
   while (!step.done) {
     const c = step.value, key = c.slice().sort().join("|");
-    if (memo.has(key)) { step = g.next(memo.get(key)); continue; }
+    if (memo.has(key)) { if (log) log.push({s: c, w: memo.get(key)}); step = g.next(memo.get(key)); continue; }
     if (i >= r.ans.length) return {q:c, asked, rank:st.rank};
     const a = r.ans[i++], isDrop = a[0] === "!";
     if (!c.includes(isDrop ? a.slice(1) : a)) { r.ans.length = i - 1; return {q:c, asked, rank:st.rank}; }
-    if (!isDrop) { memo.set(key, a); asked++; }
+    if (!isDrop) { memo.set(key, a); asked++; if (log) log.push({s: c, w: a}); }
     step = g.next(a);
   }
   return {q:null, asked, rank:st.rank, exhausted:st.exhausted};
@@ -206,7 +208,7 @@ function estimate(n, topN) {
 
 // 並べるモード: 最大6人に順位をつけた結果を「AはBより上」の関係として積み上げ、
 // 上に誰もいない人（候補）が1人になったら次の順位として確定する。
-function rankReplay(r) {
+function rankReplay(r, log) {
   const ids = r.items, n = ids.length, W = Math.ceil(n / 32) || 1;
   const idx = new Map(ids.map((id, i) => [id, i]));
   const sup = Array.from({length: n}, () => new Uint32Array(W));
@@ -259,7 +261,7 @@ function rankReplay(r) {
       const R = a.r.map(x => idx.get(x)), rest = a.s.filter(x => !a.r.includes(x)).map(x => idx.get(x));
       for (let j = 0; j + 1 < R.length; j++) edge(R[j], R[j + 1]);
       for (const x of rest) edge(R[R.length - 1], x);
-      asked++; taps += Math.min(R.length, a.s.length - 1);
+      asked++; taps += Math.min(R.length, a.s.length - 1); if (log) log.push({s: a.s, r: a.r});
     }
   }
   q = next(r.topN);
@@ -384,49 +386,58 @@ function renderSort() {
   app.querySelector("#back").onclick = () => { view = "setup"; render(); };
   const strip = app.querySelector(".strip"); if (strip) strip.scrollLeft = strip.scrollWidth;
 }
+// ---- 並べ替えリスト（並べる形式・精度アップ・手動調整で共用）----
+// ids: 上から順。base: 先頭の順位番号。cut: これより下の番号は「圏外」と表示。drop: ×で除外ボタンを出す
+function listHTML(ids, base, o = {}) {
+  return `<ol class="sortl">${ids.map((id, i) => { const p = BY.get(id), n = base + i;
+    return `<li class="srow ${o.cut && n > o.cut ? "out" : ""}" data-id="${p.id}" style="--rc:${RC[p.r]}">
+      <span class="grip" aria-label="ドラッグで移動">⠿</span><span class="rk">${o.cut && n > o.cut ? "外" : n}</span>${av(p)}
+      <div class="si"><div class="nm">${esc(p.n)}${o.tag ? o.tag(p.id) : ""}</div><div class="meta">${stars(p.r)} ${esc([p.p, p.s].filter(Boolean).join("・"))}</div></div>
+      <span class="mv"><button class="btn sm" data-up="${i}" ${i ? "" : "disabled"} aria-label="上へ">↑</button><button class="btn sm" data-dn="${i}" ${i < ids.length - 1 ? "" : "disabled"} aria-label="下へ">↓</button></span>
+      ${o.drop ? `<button class="xbtn" data-drop="${p.id}" title="このオペレーターを除外" aria-label="${esc(p.n)}を除外">×</button>` : ""}</li>`; }).join("")}</ol>`;
+}
+// set(新しい並び) を呼んだあと、呼び出し側が描き直す
+function bindList(list, ids, set, onDrop) {
+  const swap = (i, j) => { const a = ids.slice(); [a[i], a[j]] = [a[j], a[i]]; set(a); };
+  list.querySelectorAll("[data-up]").forEach(b => b.onclick = () => swap(+b.dataset.up, +b.dataset.up - 1));
+  list.querySelectorAll("[data-dn]").forEach(b => b.onclick = () => swap(+b.dataset.dn, +b.dataset.dn + 1));
+  if (onDrop) list.querySelectorAll("[data-drop]").forEach(b => b.onclick = () => onDrop(b.dataset.drop));
+  // ドラッグ: 掴んだ行自体はDOM上で動かさず（ポインタを離さないため）、隣の行を入れ替える
+  list.querySelectorAll(".grip").forEach(g => g.onpointerdown = e => {
+    const li = g.closest("li"); e.preventDefault(); g.setPointerCapture(e.pointerId);
+    li.classList.add("drag"); let y0 = e.clientY;
+    g.onpointermove = ev => {
+      const prev = li.previousElementSibling, next = li.nextElementSibling;
+      if (next && ev.clientY > next.getBoundingClientRect().top + next.offsetHeight / 2) { y0 += next.offsetHeight + 6; list.insertBefore(next, li); }
+      else if (prev && ev.clientY < prev.getBoundingClientRect().top + prev.offsetHeight / 2) { y0 -= prev.offsetHeight + 6; list.insertBefore(prev, li.nextSibling); }
+      li.style.transform = `translateY(${ev.clientY - y0}px)`;
+    };
+    g.onpointerup = g.onpointercancel = () => {
+      g.onpointermove = g.onpointerup = g.onpointercancel = null;
+      set([...list.children].map(x => x.dataset.id));
+    };
+  });
+}
+
 // 並べ替え方式: 6人を縦に並べ、ドラッグか↑↓で入れ替える。上が1位
 let ord = [], ordKey = "";
 function renderDrag() {
   const key = cur.q.join("|");
   if (key !== ordKey) { ord = cur.q.slice(); ordKey = key; }
   const total = Math.max(est(run.mode, run.items.length - dropsOf(run), run.topN), cur.asked + 1);
-  const row = (id, i) => { const o = BY.get(id); return `<li class="srow" data-id="${o.id}" style="--rc:${RC[o.r]}">
-      <span class="grip" aria-label="ドラッグで移動">⠿</span><span class="rk">${i + 1}</span>${av(o)}
-      <div class="si"><div class="nm">${esc(o.n)}</div><div class="meta">${stars(o.r)} ${esc([o.p, o.s].filter(Boolean).join("・"))}</div></div>
-      <span class="mv"><button class="btn sm" data-up="${i}" ${i ? "" : "disabled"} aria-label="上へ">↑</button><button class="btn sm" data-dn="${i}" ${i < ord.length - 1 ? "" : "disabled"} aria-label="下へ">↓</button></span>
-      <button class="xbtn" data-drop="${o.id}" title="このオペレーターを除外" aria-label="${esc(o.n)}を除外">×</button></li>`; };
   app.innerHTML = `<div class="panel">
     <div class="qhead"><div><span class="big">#${cur.asked + 1}</span> <span class="mute">/ 約${total}画面・TOP${run.topN}を決定中</span></div><div class="mute">${esc(run.cond)}</div></div>
     <div class="prog"><i style="width:${Math.min(100, cur.asked / total * 100)}%"></i></div>
     <p style="margin:10px 0 0">好きな順に並べ替えてください（上が1位）。⠿をドラッグするか↑↓で移動、×で除外</p>
-    <ol class="sortl">${ord.map(row).join("")}</ol>
+    ${listHTML(ord, 1, {drop: true})}
     <div class="tools"><button class="btn pri" id="ok">この順で決定</button><button class="btn" id="undo" ${run.ans.length ? "" : "disabled"}>1つ戻す</button><button class="btn" id="back">中断して設定へ</button></div>
     <p class="mute" style="margin:10px 0 0"><button class="linkb" id="ui">タップで順番に選ぶ方式に切り替える</button></p>
   </div>${ranked()}`;
-  const list = app.querySelector(".sortl");
-  const swap = (i, j) => { [ord[i], ord[j]] = [ord[j], ord[i]]; renderDrag(); };
-  app.querySelectorAll("[data-up]").forEach(b => b.onclick = () => swap(+b.dataset.up, +b.dataset.up - 1));
-  app.querySelectorAll("[data-dn]").forEach(b => b.onclick = () => swap(+b.dataset.dn, +b.dataset.dn + 1));
-  app.querySelectorAll("[data-drop]").forEach(b => b.onclick = () => answer({d: b.dataset.drop, t: run.topN}));
+  bindList(app.querySelector(".sortl"), ord, a => { ord = a; renderDrag(); }, id => answer({d: id, t: run.topN}));
   app.querySelector("#ok").onclick = () => answer({r: ord.slice(), s: cur.q.slice(), t: run.topN});
   app.querySelector("#undo").onclick = undo;
   app.querySelector("#back").onclick = () => { view = "setup"; render(); };
   app.querySelector("#ui").onclick = () => { P.rui = "tap"; save(); renderSort(); };
-  // ドラッグ: 行を指で掴んで上下に動かす。掴んだ行自体はDOM上で動かさず（ポインタを離さないため）、隣の行を入れ替える
-  list.querySelectorAll(".grip").forEach(g => g.onpointerdown = e => {
-    const li = g.closest("li"); e.preventDefault(); g.setPointerCapture(e.pointerId);
-    li.classList.add("drag"); let y0 = e.clientY;
-    g.onpointermove = ev => {
-      li.style.transform = `translateY(${ev.clientY - y0}px)`;
-      const prev = li.previousElementSibling, next = li.nextElementSibling;
-      if (next && ev.clientY > next.getBoundingClientRect().top + next.offsetHeight / 2) { const h = next.offsetHeight + 6; list.insertBefore(next, li); y0 += h; li.style.transform = `translateY(${ev.clientY - y0}px)`; }
-      else if (prev && ev.clientY < prev.getBoundingClientRect().top + prev.offsetHeight / 2) { const h = prev.offsetHeight + 6; list.insertBefore(prev, li.nextSibling); y0 -= h; li.style.transform = `translateY(${ev.clientY - y0}px)`; }
-    };
-    g.onpointerup = g.onpointercancel = () => {
-      g.onpointermove = g.onpointerup = g.onpointercancel = null;
-      ord = [...list.children].map(x => x.dataset.id); renderDrag();
-    };
-  });
 }
 function tap(id) {
   if (!isRank(run)) return answer(id);
@@ -461,34 +472,131 @@ document.addEventListener("keydown", e => {
   else if (e.key === "Backspace") { e.preventDefault(); if (sel.length) { sel.pop(); renderSort(); } else if (run.ans.length) undo(); }
 });
 
+// ---- 精度アップ ----
+// 回答から出た順位（base）に、並べ直しの記録 run.ops を順に当てて最終順位を作る。
+// op.r は「この人たちをこの順に」。いま順位表にいる人の位置だけを使って上から詰める
+// （圏外の人が上に来れば、押し出された人は順位表から外れる）。
+function applyOp(list, r) {
+  const pos = r.map(id => list.indexOf(id)).filter(p => p >= 0).sort((a, b) => a - b);
+  pos.forEach((p, i) => { list[p] = r[i]; });
+}
+function finalRank(base) {
+  const list = (base || play(run).rank).slice();
+  for (const o of run.ops || []) applyOp(list, o.r);
+  return list;
+}
+// 圏外のうち、負けた相手が全員順位表の中（か除外済み）の人 = 次に入りうる人。勝った数の多い順
+function borderCands(list) {
+  const log = [], copy = {...run, ans: run.ans.slice()};
+  isRank(run) ? rankReplay(copy, log) : replay(copy, log);
+  const inL = new Set(list), dropped = new Set(run.ans.filter(isDrop).map(dropId));
+  const seen = new Set((run.ops || []).filter(o => o.kind === "border").flatMap(o => o.r));
+  const beat = new Map(), score = new Map();
+  const lose = (x, y) => { if (!beat.has(x)) beat.set(x, new Set()); beat.get(x).add(y); };
+  const win = (x, k) => score.set(x, (score.get(x) || 0) + k);
+  for (const e of log) {
+    if (e.w) { e.s.forEach(x => { if (x !== e.w) lose(x, e.w); }); win(e.w, e.s.length - 1); }
+    else {
+      const rest = e.s.filter(x => !e.r.includes(x));
+      e.r.forEach((x, i) => { e.r.slice(0, i).forEach(y => lose(x, y)); win(x, e.s.length - 1 - i); });
+      rest.forEach(x => e.r.forEach(y => lose(x, y)));
+    }
+  }
+  return run.items.filter(x => !inL.has(x) && !dropped.has(x) && !seen.has(x) && [...(beat.get(x) || [])].every(y => inL.has(y) || dropped.has(y)))
+    .sort((a, b) => (score.get(b) || 0) - (score.get(a) || 0));
+}
+let rOrd = [], rKey = "";
+function startRefine() { run.ops = run.ops || []; run.sess = {s: 0, moved: false, pass: 1, phase: "win", changed: 0}; save(); view = "refine"; render(); scrollTo(0, 0); }
+function renderRefine() {
+  const S = run.sess, list = finalRank(), N = list.length;
+  if (!S || S.phase === "done" || N < 2) { run.sess = null; save(); view = "result"; return renderResult(); }
+  let ids, base, title, note, cut = 0;
+  if (S.phase === "win") {
+    ids = list.slice(S.s, S.s + 6); base = S.s + 1;
+    title = `${S.pass}周目・${base}〜${base + ids.length - 1}位`;
+    note = "この範囲を好きな順に並べ直してください。前の範囲と3人ずつ重なっています。";
+  } else {
+    const c = borderCands(list).slice(0, 3);
+    if (!c.length) { S.phase = "done"; save(); return renderRefine(); }
+    const k = Math.min(3, N); ids = [...list.slice(N - k), ...c]; base = N - k + 1; cut = N;
+    title = "ボーダー確認"; note = `TOP${N}の下の${k}人と、圏外で惜しかった${c.length}人です。上の${k}人がTOP${N}に入ります。`;
+  }
+  const key = S.phase + S.s + S.pass + ids.join("|");
+  if (key !== rKey) { rOrd = ids.slice(); rKey = key; }
+  const per = Math.max(1, Math.ceil((N - 3) / 3)), done = S.phase === "win" ? S.s / 3 : per;
+  app.innerHTML = `<div class="panel">
+    <div class="qhead"><div><span class="big">精度アップ</span> <span class="mute">${title}</span></div><div class="mute">${S.changed}回入れ替えあり</div></div>
+    <div class="prog"><i style="width:${Math.min(100, done / per * 100)}%"></i></div>
+    <p style="margin:10px 0 0">${note}</p>
+    ${listHTML(rOrd, base, {cut})}
+    <div class="tools"><button class="btn pri" id="ok">${rOrd.join() === ids.join() ? "このままでOK" : "この順で決定"}</button><button class="btn" id="undo" ${(run.ops || []).some(o => o.prev) && run.ops[run.ops.length - 1].prev ? "" : "disabled"}>1つ戻す</button><button class="btn" id="fin">終了して結果へ</button></div>
+    <p class="mute" style="margin:10px 0 0">1周して入れ替えがなければボーダー確認に進み、終わると結果に戻ります。</p>
+  </div>`;
+  bindList(app.querySelector(".sortl"), rOrd, a => { rOrd = a; renderRefine(); });
+  app.querySelector("#ok").onclick = () => {
+    const prev = {...S}, changed = rOrd.join() !== ids.join();
+    run.ops.push({r: rOrd.slice(), kind: S.phase, prev});
+    if (changed) S.changed++;
+    if (S.phase === "win") {
+      S.moved = S.moved || changed; S.s += 3;
+      if (S.s + 3 >= N) { if (S.moved && S.pass < 9) { S.pass++; S.s = 0; S.moved = false; } else S.phase = "border"; }
+    } else S.phase = "done";
+    save(); renderRefine(); scrollTo(0, 0);
+  };
+  app.querySelector("#undo").onclick = () => { const o = run.ops.pop(); run.sess = {...o.prev}; save(); renderRefine(); };
+  app.querySelector("#fin").onclick = () => { run.sess = null; save(); view = "result"; render(); scrollTo(0, 0); };
+}
+
 // ---- 画面: 結果 ----
+let editing = false;
 function toast(t) { const el = document.getElementById("toast"); el.textContent = t; el.classList.add("on"); setTimeout(() => el.classList.remove("on"), 1800); }
 function renderResult() {
-  const r = play(run), rank = r.rank.map(id => BY.get(id)), u = unit(run.mode);
-  const pool = run.items.length - dropsOf(run), left = pool - rank.length;
+  const r = play(run), base = r.rank, fin = finalRank(base), rank = fin.map(id => BY.get(id)), u = unit(run.mode);
+  const pool = run.items.length - dropsOf(run), left = pool - rank.length, adj = (run.ops || []).length;
   const text = `推しオペレーターTOP${rank.length}\n` + rank.map((o, i) => `${i + 1}. ${o.n}`).join("\n");
-  const item = (o, i) => `<li class="${i < 3 ? "top3" : ""}" style="--rc:${RC[o.r]}"><span class="rk">${i + 1}</span>${av(o)}<div><div class="nm">${esc(o.n)}</div><div class="meta">${stars(o.r)} ${esc(o.p)}</div></div></li>`;
+  const delta = (id, i) => { const b = base.indexOf(id); if (!adj) return ""; if (b < 0) return `<span class="dl up">IN</span>`; const d = b - i; return d ? `<span class="dl ${d > 0 ? "up" : "dn"}">${d > 0 ? "↑" : "↓"}${Math.abs(d)}</span>` : ""; };
+  const item = (o, i) => `<li class="${i < 3 ? "top3" : ""}" style="--rc:${RC[o.r]}"><span class="rk">${i + 1}</span>${av(o)}<div><div class="nm">${esc(o.n)}${delta(o.id, i)}</div><div class="meta">${stars(o.r)} ${esc(o.p)}</div></div></li>`;
+  const tag = id => delta(id, fin.indexOf(id));
   app.innerHTML = `<div class="panel">
-    <div class="mute">${esc(run.cond)}・${r.asked}${u}回答</div>
+    <div class="mute">${esc(run.cond)}・${r.asked}${u}回答${adj ? `・調整${adj}回` : ""}</div>
     <h2 style="font-size:clamp(24px,4vw,34px);margin:4px 0 16px">推しオペレーター TOP${rank.length}</h2>
-    <div class="podium">${rank.slice(0, 3).map((o, i) => `<div class="p" style="--rc:${RC[o.r]}"><div class="rk">${i + 1}位</div>${av(o)}<div class="nm">${esc(o.n)}</div><div>${stars(o.r)}</div></div>`).join("")}</div>
-    <ol class="rlist">${rank.slice(3).map((o, i) => item(o, i + 3)).join("")}</ol>
+    ${editing ? `<p class="mute" style="margin:0">⠿をドラッグするか↑↓で入れ替え。変更はすぐ反映されます。</p>${listHTML(fin, 1, {tag})}<div class="tools"><button class="btn pri" id="edDone">調整を終える</button></div>` : `
+    <div class="podium">${rank.slice(0, 3).map((o, i) => `<div class="p" style="--rc:${RC[o.r]}"><div class="rk">${i + 1}位</div>${av(o)}<div class="nm">${esc(o.n)}${delta(o.id, i)}</div><div>${stars(o.r)}</div></div>`).join("")}</div>
+    <ol class="rlist">${rank.slice(3).map((o, i) => item(o, i + 3)).join("")}</ol>`}
+  </div>
+  ${editing ? "" : `<div class="panel">
+    <h2>精度を上げる</h2>
+    <p class="mute" style="margin:0 0 10px">順位表を6人ずつ（3人重ねて）並べ直し、入れ替えがなくなるまで繰り返します。最後に圏外の惜しい人とのボーダー確認も行います。${rank.length >= 2 ? `1周 約${Math.max(1, Math.ceil((rank.length - 3) / 3))}画面。` : ""}</p>
+    <div class="tools"><button class="btn pri" id="refine" ${rank.length < 2 ? "disabled" : ""}>精度を上げる</button><button class="btn" id="edit">手で並べ替える</button>${adj ? `<button class="btn" id="reset">調整をリセット</button>` : ""}</div>
+    ${adj ? `<p class="mute" style="margin:8px 0 0">↑↓の数字は、調整前の順位からの変動です。</p>` : ""}
   </div>
   <div class="panel">
     <h2>もっと先まで決める</h2>
     ${left > 0 ? `<div class="ext">${[10, 20, 50].map(k => `<button class="btn pri" data-more="${k}">+${Math.min(k, left)}位</button>`).join("")}<button class="btn" data-more="${left}">残り全員（${left}人）</button></div>
-      <p class="mute" style="margin:8px 0 0">今までの回答はそのまま使い、続きの順位だけを${isRank(run) ? "並べてもらいます" : "質問します"}。+10位ごとに約${est(run.mode, pool, run.topN + 10) - est(run.mode, pool, run.topN)}${u}です。</p>`
+      <p class="mute" style="margin:8px 0 0">今までの回答と調整はそのまま使い、続きの順位だけを${isRank(run) ? "並べてもらいます" : "質問します"}。+10位ごとに約${est(run.mode, pool, run.topN + 10) - est(run.mode, pool, run.topN)}${u}です。</p>`
       : `<p class="mute">対象の全員に順位がつきました。</p>`}
   </div>
-  <div class="panel"><div class="tools"><button class="btn" id="copy">順位をテキストでコピー</button><button class="btn" id="undoR">最後の回答を取り消す</button><button class="btn" id="again">条件を変えて最初から</button></div></div>`;
+  <div class="panel"><div class="tools"><button class="btn" id="copy">順位をテキストでコピー</button><button class="btn" id="undoR">最後の回答を取り消す</button><button class="btn" id="again">条件を変えて最初から</button></div></div>`}`;
+  if (editing) {
+    bindList(app.querySelector(".sortl"), fin, a => {
+      run.ops = run.ops || []; const last = run.ops[run.ops.length - 1];
+      if (last && last.kind === "manual") last.r = a; else run.ops.push({r: a, kind: "manual"});
+      save(); renderResult();
+    });
+    app.querySelector("#edDone").onclick = () => { editing = false; renderResult(); };
+    return;
+  }
+  app.querySelector("#refine").onclick = startRefine;
+  app.querySelector("#edit").onclick = () => { editing = true; renderResult(); };
+  if (adj) app.querySelector("#reset").onclick = () => { run.ops = []; save(); renderResult(); toast("調整をリセットしました"); };
   app.querySelectorAll("[data-more]").forEach(b => b.onclick = () => { run.topN += +b.dataset.more; save(); view = "sort"; render(); scrollTo(0, 0); });
   app.querySelector("#copy").onclick = async () => { try { await navigator.clipboard.writeText(text); toast("コピーしました"); } catch { toast("コピーできませんでした"); } };
   app.querySelector("#undoR").onclick = () => { view = "sort"; undo(); };
   app.querySelector("#again").onclick = () => { run = null; save(); view = "setup"; render(); scrollTo(0, 0); };
 }
 
-function render() { if (view === "sort" && run) renderSort(); else if (view === "result" && run) renderResult(); else renderSetup(); }
-if (run) { const r = play({...run, ans: run.ans.slice()}); view = r.q ? "setup" : "result"; }
+function render() { if (view === "refine" && run) renderRefine(); else if (view === "sort" && run) renderSort(); else if (view === "result" && run) renderResult(); else renderSetup(); }
+if (run) { const r = play({...run, ans: run.ans.slice()}); view = r.q ? "setup" : run.sess ? "refine" : "result"; }
 render();
 }
 </script>
