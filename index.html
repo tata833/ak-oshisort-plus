@@ -60,6 +60,10 @@ details summary{cursor:pointer;font-weight:700;min-height:40px;display:flex;alig
 .card .nm{font-size:clamp(16px,2.2vw,20px);font-weight:900;line-height:1.25;overflow-wrap:anywhere}
 .card .meta{font-size:13px;color:var(--mute);line-height:1.45}
 .card .key{position:absolute;top:6px;left:6px;font-size:12px;background:rgba(0,0,0,.6);color:#fff;border-radius:4px;padding:0 6px}
+.cards.r6{grid-template-columns:repeat(3,minmax(0,1fr))}
+.card.on{border-color:var(--acc);box-shadow:0 0 0 2px var(--acc) inset}
+.card .ord{position:absolute;top:6px;right:6px;z-index:1;display:grid;place-items:center;width:40px;height:40px;border-radius:50%;background:var(--acc);color:var(--acc-ink);font-weight:900;font-size:22px;box-shadow:0 2px 6px rgba(0,0,0,.35)}
+@media(max-width:700px){.cards.r6{gap:8px}.r6 .card{padding:8px;gap:6px}.r6 .card .av{width:100%}.r6 .card .nm{font-size:14px}.r6 .card .meta,.r6 .card .stars{font-size:11px;letter-spacing:-1px}.r6 .fac{display:none}.r6 .drop{font-size:11px;min-height:30px;padding:2px 6px}.r6 .card .ord{width:32px;height:32px;font-size:18px}}
 .drop{align-self:flex-start;font:inherit;font-size:13px;min-height:34px;padding:2px 10px;border-radius:6px;border:1px solid var(--line);background:transparent;color:var(--mute);cursor:pointer}
 .tools{display:flex;flex-wrap:wrap;gap:8px}
 .strip{display:flex;gap:8px;overflow-x:auto;padding:4px 0 8px}
@@ -88,7 +92,7 @@ footer a{color:var(--acc)}
 </style>
 </head>
 <body>
-<header class="top"><h1>推しオペレーターソート 順位無制限版</h1><p>2〜4人から好きな方を選び続けて、TOP10より先まで順位をつけます（アークナイツ・JPサーバーのデータ）</p></header>
+<header class="top"><h1>推しオペレーターソート 順位無制限版</h1><p>好きなオペレーターを選ぶ・並べるを繰り返して、TOP10より先まで順位をつけます（アークナイツ・JPサーバーのデータ）</p></header>
 <main id="app"><p class="mute">読み込み中…</p></main>
 <footer>
 <p>オペレーターのデータと画像は <a href="https://close226.github.io/arknights-operator-sort/">close226さんの推しオペソート</a>（@close_226）のものを参照しています。画像はブラウザから直接読み込める環境でだけ表示されます。ゲーム内の名称・画像の権利は Hypergryph / Yostar に帰属します。非公式ツールです。</p>
@@ -111,7 +115,7 @@ const esc = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">"
 // 保存（このブラウザだけ）
 const load = () => { try { return JSON.parse(localStorage.getItem(KEY) || "null") || {}; } catch { return {}; } };
 const S = load();
-const defP = () => ({rar:[6,5,4,3,2,1], prof:PROFS.slice(), gen:["F","M","X"], alt:false, col:true, ex:[], topN:20});
+const defP = () => ({rar:[6,5,4,3,2,1], prof:PROFS.slice(), gen:["F","M","X"], alt:false, col:true, ex:[], topN:20, mode:"pick"});
 const P = Object.assign(defP(), S.p || {});
 let run = S.run || null; // {items, topN, ans:[], cond}
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify({p:P, run})); } catch {} };
@@ -128,7 +132,7 @@ const av = (o) => {
   }
   return `<span class="av" aria-hidden="true" style="background:${RC[o.r]}">${esc([...o.n][0])}</span>`;
 };
-const stars = r => `<span style="color:${RC[r]}">${"★".repeat(r)}</span>`;
+const stars = r => `<span class="stars" style="color:${RC[r]}">${"★".repeat(r)}</span>`;
 
 // 絞り込み
 const gk = o => o.g || "X";
@@ -188,6 +192,77 @@ function estimate(n, topN) {
   return q + (Math.min(topN, n) - 1) * d;
 }
 
+// 並べるモード: 最大6人に順位をつけた結果を「AはBより上」の関係として積み上げ、
+// 上に誰もいない人（候補）が1人になったら次の順位として確定する。
+function rankReplay(r) {
+  const ids = r.items, n = ids.length, W = Math.ceil(n / 32) || 1;
+  const idx = new Map(ids.map((id, i) => [id, i]));
+  const sup = Array.from({length: n}, () => new Uint32Array(W));
+  const inf = Array.from({length: n}, () => new Uint32Array(W));
+  const has = (b, i) => (b[i >> 5] >>> (i & 31)) & 1;
+  const put = (b, i) => { b[i >> 5] |= 1 << (i & 31); };
+  const live = new Uint32Array(W); // 除外も確定もされていない人
+  for (let i = 0; i < n; i++) put(live, i);
+  const pc = (b) => { let c = 0; for (let w = 0; w < W; w++) { let v = b[w] & live[w]; while (v) { v &= v - 1; c++; } } return c; };
+  const each = (b, f) => { for (let w = 0; w < W; w++) { let v = b[w]; while (v) { const t = v & -v; f(w * 32 + 31 - Math.clz32(t)); v ^= t; } } };
+  const rank = [];
+  let dropped = 0;
+  function edge(a, b) { // a は b より上
+    if (a === b || has(sup[b], a) || has(sup[a], b)) return;
+    const A = sup[a].slice(); put(A, a);
+    const B = inf[b].slice(); put(B, b);
+    each(B, x => { for (let w = 0; w < W; w++) sup[x][w] |= A[w]; });
+    each(A, y => { for (let w = 0; w < W; w++) inf[y][w] |= B[w]; });
+  }
+  const isLive = i => has(live, i);
+  const kill = i => { live[i >> 5] &= ~(1 << (i & 31)); };
+  // T: その時点で決めたい順位数。T 位より下と確定した人は候補に出さない（消しはしないので後で延長できる）
+  function next(T) {
+    for (;;) {
+      if (rank.length >= T) return null;
+      const F = [];
+      for (let i = 0; i < n; i++) {
+        if (!isLive(i)) continue;
+        let z = true;
+        for (let w = 0; w < W; w++) if (sup[i][w] & live[w]) { z = false; break; }
+        if (z) F.push(i);
+      }
+      if (F.length === 0) return null;
+      if (F.length === 1) { rank.push(ids[F[0]]); kill(F[0]); continue; }
+      // 確定済みでない上位がいない人だけを、下に従えている人数の少ない順に6人まで出す
+      if (F.length > 6) { const c = new Map(F.map(i => [i, pc(inf[i])])); F.sort((a, b) => c.get(a) - c.get(b) || a - b); }
+      return F.slice(0, 6).map(i => ids[i]);
+    }
+  }
+  let asked = 0, taps = 0, i = 0, q = null;
+  for (; i < r.ans.length; i++) {
+    const a = r.ans[i];
+    q = next(a.t);
+    if (!q) break;
+    if (a.d) { // 除外
+      if (!q.includes(a.d)) break;
+      kill(idx.get(a.d)); dropped++;
+    } else {
+      if (a.s.length !== q.length || !a.s.every(x => q.includes(x))) break;
+      const R = a.r.map(x => idx.get(x)), rest = a.s.filter(x => !a.r.includes(x)).map(x => idx.get(x));
+      for (let j = 0; j + 1 < R.length; j++) edge(R[j], R[j + 1]);
+      for (const x of rest) edge(R[R.length - 1], x);
+      asked++; taps += Math.min(R.length, a.s.length - 1);
+    }
+  }
+  q = next(r.topN);
+  if (i < r.ans.length) r.ans.length = i;
+  return {q, rank, asked, taps, dropped};
+}
+const isRank = r => r.mode === "rank";
+const play = r => isRank(r) ? rankReplay(r) : replay(r);
+const isDrop = a => typeof a === "string" ? a[0] === "!" : !!a.d;
+const dropId = a => typeof a === "string" ? a.slice(1) : a.d;
+const dropsOf = r => r.ans.filter(isDrop).length;
+// 並べるモードの画面数の目安（418人でのシミュレーションから: 最初に約 n/5 画面、以降は1順位あたり約1.2画面）
+const est = (mode, n, N) => n < 2 ? 0 : mode === "rank" ? Math.ceil((n - 1) / 5) + Math.round((Math.min(N, n) - 1) * 1.2) : estimate(n, N);
+const unit = mode => mode === "rank" ? "画面" : "問";
+
 // ---- 画面: 設定 ----
 const chipRow = (label, all, sel, name, count, key) => `<div class="row"><div class="lb">${label}</div><div class="chips">${
   all.map(v => `<button class="chip" data-tg="${key}" data-v="${esc(v)}" aria-pressed="${sel.includes(v)}">${esc(name(v))}<span class="n">${count(v)}</span></button>`).join("")}</div></div>`;
@@ -195,11 +270,11 @@ let exQuery = "", exOpen = false;
 function renderSetup() {
   const ops = visible(), list = filtered(), n = pool().length;
   const topN = P.topN === 0 ? n : Math.min(P.topN, n);
-  const est = estimate(n, topN);
+  const estN = est(P.mode, n, topN);
   const collabs = [...new Set(OPS.filter(o => o.c).map(o => o.c))].join("、");
   const exList = list.filter(o => !exQuery || (o.n + o.e).toLowerCase().includes(exQuery.toLowerCase()));
   app.innerHTML = `
-  ${run ? `<div class="panel"><h2>前回の続き</h2><p class="mute">${esc(run.cond)}・TOP${run.topN}・${replay({...run, ans:run.ans.slice()}).asked}問回答済み</p><div class="tools"><button class="btn pri" id="resume">続きから</button><button class="btn" id="discard">破棄する</button></div></div>` : ""}
+  ${run ? `<div class="panel"><h2>前回の続き</h2><p class="mute">${esc(run.cond)}・TOP${run.topN}・${play({...run, ans:run.ans.slice()}).asked}${unit(run.mode)}回答済み</p><div class="tools"><button class="btn pri" id="resume">続きから</button><button class="btn" id="discard">破棄する</button></div></div>` : ""}
   <div class="panel">
     <h2>対象と順位数</h2>
     ${chipRow("レアリティ", [6,5,4,3,2,1], P.rar, r => "★" + r, r => ops.filter(o => o.r === r).length, "rar")}
@@ -207,6 +282,8 @@ function renderSetup() {
     ${chipRow("性別", ["F","M","X"], P.gen, g => GL[g], g => ops.filter(o => gk(o) === g).length, "gen")}
     <div class="row"><div class="lb">異格</div><div class="chips"><button class="chip" id="alt" aria-pressed="${P.alt}">別枠で含める</button></div></div>
     <div class="row"><div class="lb">コラボ</div><div><div class="chips"><button class="chip" id="col" aria-pressed="${P.col}">含める</button></div><div class="mute" style="margin-top:4px">${esc(collabs)}</div></div></div>
+    <div class="row"><div class="lb">形式</div><div><div class="chips"><button class="chip" data-mode="pick" aria-pressed="${P.mode === "pick"}">選ぶ（2〜4人から1人）</button><button class="chip" data-mode="rank" aria-pressed="${P.mode === "rank"}">並べる（6人に順位）</button></div>
+      <div class="mute" style="margin-top:6px">${P.mode === "rank" ? "6人を好きな順にタップ。上位だけ決めて「ここで決定」もOK。TOP50以上や全員を決めたいときに画面数が少なく済みます。" : "1画面1タップで気軽。TOP30くらいまでならこちらが早く終わります。"}</div></div></div>
     <div class="row"><div class="lb">順位数</div><div><div class="chips">${[10,20,30,50,100,0].map(v => `<button class="chip" data-top="${v}" aria-pressed="${P.topN === v}">${v ? "TOP" + v : "全員"}</button>`).join("")}
       <label class="chip" style="display:inline-flex;align-items:center;gap:6px">任意 <input type="number" id="topIn" min="1" max="${OPS.length}" value="${P.topN || ""}" placeholder="例 40"></label></div>
       <div class="mute" style="margin-top:6px">結果画面から「さらに+10位」で後から延長もできます。</div></div></div>
@@ -214,7 +291,7 @@ function renderSetup() {
       <div class="tools" style="margin-top:8px"><input type="search" id="exq" placeholder="名前で検索" value="${esc(exQuery)}"><button class="btn sm" id="exAll">表示中を全員戻す</button></div>
       <div class="exl">${exList.map(o => `<button class="chip ${P.ex.includes(o.id) ? "off" : ""}" data-ex="${o.id}">${av(o)}${esc(o.n)}</button>`).join("") || '<span class="mute">該当なし</span>'}</div></details></div>
     <div class="startbar">
-      <div><div class="big">${n}人 → TOP${topN}</div><div class="mute">質問数の目安 約${est}問（同じ組み合わせは自動でスキップ）</div>${n < 2 ? '<div class="warn">2人以上になるように条件を選んでください</div>' : ""}</div>
+      <div><div class="big">${n}人 → TOP${topN}</div><div class="mute">${P.mode === "rank" ? `目安 約${estN}画面（タップは1画面1〜5回）` : `質問数の目安 約${estN}問（同じ組み合わせは自動でスキップ）`}</div>${n < 2 ? '<div class="warn">2人以上になるように条件を選んでください</div>' : ""}</div>
       <div class="tools"><button class="btn sm" id="reset">条件をリセット</button><button class="btn pri" id="start" ${n < 2 ? "disabled" : ""}>${run ? "新しく始める" : "はじめる"}</button></div>
     </div>
   </div>`;
@@ -222,6 +299,7 @@ function renderSetup() {
     const k = b.dataset.tg, v = k === "rar" ? +b.dataset.v : b.dataset.v;
     P[k] = P[k].includes(v) ? P[k].filter(x => x !== v) : [...P[k], v]; save(); renderSetup();
   });
+  app.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => { P.mode = b.dataset.mode; save(); renderSetup(); });
   app.querySelectorAll("[data-top]").forEach(b => b.onclick = () => { P.topN = +b.dataset.top; save(); renderSetup(); });
   app.querySelectorAll("[data-ex]").forEach(b => b.onclick = () => {
     const id = b.dataset.ex, y = scrollY, sc = app.querySelector(".exl").scrollTop;
@@ -247,75 +325,93 @@ function condLabel() {
   if (!same(P.gen, d.gen)) parts.push(["F","M","X"].filter(g => P.gen.includes(g)).map(g => GL[g]).join("・"));
   if (P.alt) parts.push("異格を含む");
   if (!P.col) parts.push("コラボなし");
-  return `${pool().length}人から` + (parts.length ? "（" + parts.join(" / ") + "）" : "");
+  return `${pool().length}人から` + (parts.length ? "（" + parts.join(" / ") + "）" : "") + (P.mode === "rank" ? "・並べる形式" : "");
 }
 function start() {
   const items = pool().map(o => o.id);
   for (let i = items.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [items[i], items[j]] = [items[j], items[i]]; }
-  run = {items, topN: P.topN === 0 ? items.length : Math.min(P.topN, items.length), ans: [], cond: condLabel()};
-  save(); view = "sort"; render(); scrollTo(0, 0);
+  run = {items, mode: P.mode, topN: P.topN === 0 ? items.length : Math.min(P.topN, items.length), ans: [], cond: condLabel()};
+  sel = []; save(); view = "sort"; render(); scrollTo(0, 0);
 }
 
 // ---- 画面: 選択 ----
-let view = "setup", cur = null;
+let view = "setup", cur = null, sel = [];
+const ranked = () => cur.rank.length ? `<div class="panel"><h2>確定した順位（${cur.rank.length}/${run.topN}）</h2><div class="strip">${cur.rank.map((id, i) => { const o = BY.get(id); return `<span class="it"><span class="rk">${i + 1}</span>${av(o)}${esc(o.n)}</span>`; }).join("")}</div></div>` : "";
+const cardBody = o => `${av(o)}<div><div class="nm">${esc(o.n)}</div><div>${stars(o.r)}</div><div class="meta">${esc([o.p, o.s].filter(Boolean).join("・"))}<span class="fac"><br>${esc(o.f || "")}</span></div></div>`;
 function renderSort() {
-  cur = replay(run);
+  cur = play(run);
   if (!cur.q) { view = "result"; return renderResult(); }
-  const drops = run.ans.filter(a => a[0] === "!").length;
-  const total = Math.max(estimate(run.items.length - drops, run.topN), cur.asked + 1);
+  const rank = isRank(run), u = unit(run.mode);
+  sel = sel.filter(id => cur.q.includes(id));
+  const total = Math.max(est(run.mode, run.items.length - dropsOf(run), run.topN), cur.asked + 1);
   const pct = Math.min(100, cur.asked / total * 100);
   const c = cur.q.map(id => BY.get(id));
   app.innerHTML = `<div class="panel">
-    <div class="qhead"><div><span class="big">Q${cur.asked + 1}</span> <span class="mute">/ 約${total}問・TOP${run.topN}を決定中</span></div><div class="mute">${esc(run.cond)}</div></div>
+    <div class="qhead"><div><span class="big">${rank ? "#" : "Q"}${cur.asked + 1}</span> <span class="mute">/ 約${total}${u}・TOP${run.topN}を決定中</span></div><div class="mute">${esc(run.cond)}</div></div>
     <div class="prog"><i style="width:${pct}%"></i></div>
-    <p style="margin:10px 0 0">いちばん好きなオペレーターを選んでください</p>
-    <div class="cards" style="--k:${c.length}">${c.map((o, i) => `
-      <div class="card" style="--rc:${RC[o.r]}" role="button" tabindex="0" data-pick="${o.id}">
-        <span class="key">${i + 1}</span>${av(o)}
-        <div><div class="nm">${esc(o.n)}</div><div>${stars(o.r)}</div><div class="meta">${esc([o.p, o.s].filter(Boolean).join("・"))}<br>${esc(o.f || "")}</div></div>
-        <button class="drop" data-drop="${o.id}" title="このオペレーターを除外">知らない・除外</button>
-      </div>`).join("")}</div>
-    <div class="tools"><button class="btn" id="undo" ${run.ans.length ? "" : "disabled"}>1つ戻す</button><button class="btn" id="back">中断して設定へ</button></div>
-    <p class="mute" style="margin:10px 0 0">キーボード: 1〜4で選択、Backspaceで戻す</p>
-  </div>
-  ${cur.rank.length ? `<div class="panel"><h2>確定した順位（${cur.rank.length}/${run.topN}）</h2><div class="strip">${cur.rank.map((id, i) => { const o = BY.get(id); return `<span class="it"><span class="rk">${i + 1}</span>${av(o)}${esc(o.n)}</span>`; }).join("")}</div></div>` : ""}`;
+    <p style="margin:10px 0 0">${rank ? `好きな順にタップしてください（${sel.length ? `あと${c.length - 1 - sel.length}人で自動決定` : "もう一度タップで取り消し"}）` : "いちばん好きなオペレーターを選んでください"}</p>
+    <div class="cards ${rank ? "r6" : ""}" style="--k:${c.length}">${c.map((o, i) => {
+      const k = sel.indexOf(o.id);
+      return `<div class="card ${k >= 0 ? "on" : ""}" style="--rc:${RC[o.r]}" role="button" tabindex="0" data-pick="${o.id}" aria-pressed="${k >= 0}">
+        <span class="key">${i + 1}</span>${k >= 0 ? `<span class="ord">${k + 1}</span>` : ""}${cardBody(o)}
+        <button class="drop" data-drop="${o.id}" title="このオペレーターを除外">${rank ? "除外" : "知らない・除外"}</button>
+      </div>`; }).join("")}</div>
+    <div class="tools">
+      ${rank ? `<button class="btn pri" id="commit" ${sel.length ? "" : "disabled"}>ここで決定${sel.length && sel.length < c.length - 1 ? "（残りは同列）" : ""}</button><button class="btn" id="clear" ${sel.length ? "" : "disabled"}>選び直す</button>` : ""}
+      <button class="btn" id="undo" ${run.ans.length ? "" : "disabled"}>1つ戻す</button><button class="btn" id="back">中断して設定へ</button></div>
+    <p class="mute" style="margin:10px 0 0">キーボード: 1〜${c.length}で${rank ? "順にタップ、Enterで決定" : "選択"}、Backspaceで戻す</p>
+  </div>${ranked()}`;
   app.querySelectorAll("[data-pick]").forEach(el => {
-    el.onclick = e => { if (!e.target.closest("[data-drop]")) answer(el.dataset.pick); };
-    el.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); answer(el.dataset.pick); } };
+    el.onclick = e => { if (!e.target.closest("[data-drop]")) tap(el.dataset.pick); };
+    el.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.stopPropagation(); tap(el.dataset.pick); } };
   });
-  app.querySelectorAll("[data-drop]").forEach(b => b.onclick = () => answer("!" + b.dataset.drop));
+  app.querySelectorAll("[data-drop]").forEach(b => b.onclick = () => answer(rank ? {d: b.dataset.drop, t: run.topN} : "!" + b.dataset.drop));
+  if (rank) { app.querySelector("#commit").onclick = commit; app.querySelector("#clear").onclick = () => { sel = []; renderSort(); }; }
   app.querySelector("#undo").onclick = undo;
   app.querySelector("#back").onclick = () => { view = "setup"; render(); };
   const strip = app.querySelector(".strip"); if (strip) strip.scrollLeft = strip.scrollWidth;
 }
+function tap(id) {
+  if (!isRank(run)) return answer(id);
+  sel = sel.includes(id) ? sel.filter(x => x !== id) : [...sel, id];
+  if (sel.length >= cur.q.length - 1) return commit();
+  renderSort();
+}
+function commit() {
+  if (!sel.length) return;
+  const r = sel.slice();
+  if (r.length === cur.q.length - 1) r.push(cur.q.find(id => !r.includes(id)));
+  sel = [];
+  answer({r, s: cur.q.slice(), t: run.topN});
+}
 function answer(a) {
   run.ans.push(a);
-  if (a[0] === "!") { const id = a.slice(1); if (!P.ex.includes(id)) P.ex.push(id); }
+  if (isDrop(a)) { const id = dropId(a); if (!P.ex.includes(id)) P.ex.push(id); }
   save(); render();
 }
 function undo() {
-  // 自動スキップされた分も含めて、直前の自分の回答を1つ取り消す
+  // 直前の自分の回答を1つ取り消す
   const a = run.ans.pop();
-  if (a && a[0] === "!") P.ex = P.ex.filter(x => x !== a.slice(1));
-  save(); render();
+  if (a && isDrop(a)) P.ex = P.ex.filter(x => x !== dropId(a));
+  sel = []; save(); render();
 }
 document.addEventListener("keydown", e => {
   if (view !== "sort" || !cur || !cur.q || e.target.matches("input")) return;
   const n = parseInt(e.key);
-  if (n >= 1 && n <= cur.q.length) answer(cur.q[n - 1]);
-  else if (e.key === "Backspace" && run.ans.length) { e.preventDefault(); undo(); }
+  if (n >= 1 && n <= cur.q.length) tap(cur.q[n - 1]);
+  else if (e.key === "Enter" && isRank(run) && sel.length) { e.preventDefault(); commit(); }
+  else if (e.key === "Backspace") { e.preventDefault(); if (sel.length) { sel.pop(); renderSort(); } else if (run.ans.length) undo(); }
 });
 
 // ---- 画面: 結果 ----
 function toast(t) { const el = document.getElementById("toast"); el.textContent = t; el.classList.add("on"); setTimeout(() => el.classList.remove("on"), 1800); }
 function renderResult() {
-  const r = replay(run), rank = r.rank.map(id => BY.get(id));
-  const drops = run.ans.filter(a => a[0] === "!").length;
-  const left = run.items.length - drops - rank.length;
+  const r = play(run), rank = r.rank.map(id => BY.get(id)), u = unit(run.mode);
+  const pool = run.items.length - dropsOf(run), left = pool - rank.length;
   const text = `推しオペレーターTOP${rank.length}\n` + rank.map((o, i) => `${i + 1}. ${o.n}`).join("\n");
   const item = (o, i) => `<li class="${i < 3 ? "top3" : ""}" style="--rc:${RC[o.r]}"><span class="rk">${i + 1}</span>${av(o)}<div><div class="nm">${esc(o.n)}</div><div class="meta">${stars(o.r)} ${esc(o.p)}</div></div></li>`;
   app.innerHTML = `<div class="panel">
-    <div class="mute">${esc(run.cond)}・${r.asked}問回答</div>
+    <div class="mute">${esc(run.cond)}・${r.asked}${u}回答</div>
     <h2 style="font-size:clamp(24px,4vw,34px);margin:4px 0 16px">推しオペレーター TOP${rank.length}</h2>
     <div class="podium">${rank.slice(0, 3).map((o, i) => `<div class="p" style="--rc:${RC[o.r]}"><div class="rk">${i + 1}位</div>${av(o)}<div class="nm">${esc(o.n)}</div><div>${stars(o.r)}</div></div>`).join("")}</div>
     <ol class="rlist">${rank.slice(3).map((o, i) => item(o, i + 3)).join("")}</ol>
@@ -323,7 +419,7 @@ function renderResult() {
   <div class="panel">
     <h2>もっと先まで決める</h2>
     ${left > 0 ? `<div class="ext">${[10, 20, 50].map(k => `<button class="btn pri" data-more="${k}">+${Math.min(k, left)}位</button>`).join("")}<button class="btn" data-more="${left}">残り全員（${left}人）</button></div>
-      <p class="mute" style="margin:8px 0 0">今までの回答はそのまま使い、続きの順位だけを質問します。+10位ごとに約${estimate(run.items.length - drops, run.topN + 10) - estimate(run.items.length - drops, run.topN)}問です。</p>`
+      <p class="mute" style="margin:8px 0 0">今までの回答はそのまま使い、続きの順位だけを${isRank(run) ? "並べてもらいます" : "質問します"}。+10位ごとに約${est(run.mode, pool, run.topN + 10) - est(run.mode, pool, run.topN)}${u}です。</p>`
       : `<p class="mute">対象の全員に順位がつきました。</p>`}
   </div>
   <div class="panel"><div class="tools"><button class="btn" id="copy">順位をテキストでコピー</button><button class="btn" id="undoR">最後の回答を取り消す</button><button class="btn" id="again">条件を変えて最初から</button></div></div>`;
@@ -334,7 +430,7 @@ function renderResult() {
 }
 
 function render() { if (view === "sort" && run) renderSort(); else if (view === "result" && run) renderResult(); else renderSetup(); }
-if (run) { const r = replay({...run, ans: run.ans.slice()}); view = r.q ? "setup" : "result"; }
+if (run) { const r = play({...run, ans: run.ans.slice()}); view = r.q ? "setup" : "result"; }
 render();
 }
 </script>
